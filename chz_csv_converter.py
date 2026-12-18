@@ -251,7 +251,8 @@ def check_update(current: str = VERSION) -> dict | None:
         return None
     try:
         from urllib.request import Request, urlopen
-        req = Request(UPDATE_URL, headers={"User-Agent": f"{APP_NAME}/{current}"})
+        # User-Agent строго латиницей: urllib не кодирует не-ASCII заголовки
+        req = Request(UPDATE_URL, headers={"User-Agent": f"ChzCsvConverter/{current}"})
         with urlopen(req, timeout=5) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         new = str(data.get("version", "")).strip()
