@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """ЧЗ CSV Converter — графический конвертер актов приемки WB (xlsx)
 в CSV для загрузки КИ в УПД (Честный Знак, ЭДО Лайт).
 
@@ -203,7 +203,7 @@ CONTACT = ""  # Telegram/почта для обратной связи; пуст
 
 # Ссылка на файл с версией для проверки обновлений (JSON: {"version": "1.2.0", "url": "..."}).
 # Пусто = проверка отключена.
-UPDATE_URL = "https://raw.githubusercontent.com/Ivan-mtk/chz-csv-converter/main/version.json"
+UPDATE_URL = "https://raw.githubusercontent.com/Ivan-mtk/RChzConverter/main/version.json"
 
 
 # ---------------------------------------------------------------- лог ошибок

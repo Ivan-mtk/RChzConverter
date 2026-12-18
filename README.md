@@ -1,4 +1,4 @@
-# ЧЗ CSV Converter
+﻿# ЧЗ CSV Converter
 
 Графическая программа для Windows: конвертация **актов приемки Wildberries**
 (.xlsx) в **CSV для «Честного знака»** — загрузка КИ в УПД через ЭДО Лайт.
@@ -70,7 +70,7 @@ pip install -r requirements.txt
 в этом репозитории:
 
 ```json
-{"version": "1.1.0", "url": "https://github.com/Ivan-mtk/chz-csv-converter/releases"}
+{"version": "1.1.0", "url": "https://github.com/Ivan-mtk/RChzConverter/releases"}
 ```
 
 Чтобы выпустить новую версию: обновите `VERSION` в скрипте и `version.json`,
