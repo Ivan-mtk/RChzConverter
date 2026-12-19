@@ -5,6 +5,13 @@
 
 ![logo](reprice_logo.ico)
 
+## Скачать
+
+**[Скачать ChzCsvConverter.exe](https://github.com/Ivan-mtk/RChzConverter/releases/latest)** —
+запускается без установки, Python не нужен. Последняя версия всегда на
+странице [Releases](https://github.com/Ivan-mtk/RChzConverter/releases);
+программа сама проверяет обновления при запуске.
+
 ## Зачем
 
 Wildberries выдаёт акт приемки товара в Excel, а «Честный знак» принимает
