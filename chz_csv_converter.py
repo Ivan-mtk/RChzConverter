@@ -185,7 +185,7 @@ KIZ_TYPE = "КИЗ"   # тип КИ (колонка 7)
 SPECIALS = set('",\'<>&')
 
 APP_NAME = "ЧЗ CSV Converter"
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 
 # Лицензия и дисклеймер (показываются в «О программе»)
 LICENSE = (
