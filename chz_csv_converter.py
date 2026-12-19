@@ -275,12 +275,17 @@ class NotActError(ValueError):
     """Файл не похож на акт приемки WB."""
 
 
-def read_kiz(xlsx_path: Path) -> tuple[list[list], int, int]:
-    """Возвращает (позиции, заявленное «Итого»/сумма, сумма по строкам).
+def read_kiz(xlsx_path: Path) -> tuple[list[list], int, int, list[list]]:
+    """Возвращает (позиции, заявленное «Итого»/сумма, сумма по строкам, пропущено).
 
     Позиция = [наименование (артикул продавца), список КИЗ, количество].
     Одна позиция на каждый уникальный артикул продавца (колонка E акта),
     порядок — по первому появлению в акте.
+
+    Пропущено = список [наименование, количество] для строк, где товар
+    указан, но КИЗ пуст (например, «Неопознанный товар») — такие строки
+    не попадают в CSV: кода-то нет. Частый случай — акт, в котором
+    приняты не все товары.
     """
     # read_only не используется: часть актов WB отдаёт битую dimension-информацию
     try:
@@ -317,24 +322,34 @@ def read_kiz(xlsx_path: Path) -> tuple[list[list], int, int]:
     positions: list[list] = []   # [наименование, [КИЗ], кол-во]
     index: dict[str, int] = {}
     counted = 0
+    skipped: list[list] = []     # [наименование, кол-во] — строки без КИЗ
     for r in rows:
-        if r and isinstance(r[0], (int, float)) and r[6]:
-            # наименование — из «артикул продавца» (колонка E),
-            # при пустом значении — из «Товар (наименование)» (колонка B)
-            name = str(r[4]).strip() if r[4] is not None else ""
-            if not name:
-                name = str(r[1]).strip() if r[1] is not None else ""
-            name = " ".join(name.split())  # переносы строк/двойные пробелы → один пробел
-            qty = int(r[8]) if isinstance(r[8], (int, float)) else 1
-            counted += qty
-            if name not in index:
-                index[name] = len(positions)
-                positions.append([name, [], 0])
-            pos = positions[index[name]]
-            pos[1].append(str(r[6]).strip())
-            pos[2] += qty
+        if not (r and isinstance(r[0], (int, float))):
+            continue
+        # наименование — из «артикул продавца» (колонка E),
+        # при пустом значении — из «Товар (наименование)» (колонка B)
+        name = str(r[4]).strip() if r[4] is not None else ""
+        if not name:
+            name = str(r[1]).strip() if r[1] is not None else ""
+        name = " ".join(name.split())  # переносы строк/двойные пробелы → один пробел
+        qty = int(r[8]) if isinstance(r[8], (int, float)) else 1
+        if not r[6]:
+            # строка товара без КИЗ: включить в CSV нечего —
+            # пропускаем и помним об этом (акт с непринятым/неопознанным товаром)
+            skipped.append([name or "без названия", qty])
+            continue
+        counted += qty
+        if name not in index:
+            index[name] = len(positions)
+            positions.append([name, [], 0])
+        pos = positions[index[name]]
+        pos[1].append(str(r[6]).strip())
+        pos[2] += qty
 
-    return positions, (total if total is not None else counted), counted
+    return (positions,
+            (total if total is not None else counted),
+            counted,
+            skipped)
 
 
 def esc(code: str) -> str:
@@ -344,14 +359,22 @@ def esc(code: str) -> str:
     return code
 
 
-def validate(kiz: list[str], declared: int, counted: int) -> list[str]:
-    """Список проблем (пустой список = всё ок)."""
+def validate(kiz: list[str], declared: int, counted: int,
+             skipped_qty: int = 0) -> list[str]:
+    """Список проблем (пустой список = всё ок).
+
+    skipped_qty — суммарное кол-во пропущенных строк без КИЗ (непринятый
+    товар): они законно не попадают в CSV, поэтому «Итого» сверяется с
+    counted + skipped_qty, а не с counted.
+    """
     problems = []
     if not kiz:
         problems.append("в акте не найдено ни одного КИЗ")
         return problems
-    if declared != counted:
-        problems.append(f"«Итого» = {declared}, а сумма по строкам = {counted}")
+    if declared != counted + skipped_qty:
+        problems.append(
+            f"«Итого» = {declared}, а сумма по строкам = {counted}"
+            + (f" (+ {skipped_qty} пропущено без КИЗ)" if skipped_qty else ""))
     if len(kiz) != len(set(kiz)):
         dups = len(kiz) - len(set(kiz))
         problems.append(f"найдено дубликатов КИЗ: {dups}")
@@ -362,10 +385,15 @@ def validate(kiz: list[str], declared: int, counted: int) -> list[str]:
 
 
 def convert(xlsx_path: Path, out_path: Path) -> tuple[int, list[str]]:
-    """Конвертация. Возвращает (кол-во кодов, список проблем)."""
-    positions, declared, counted = read_kiz(xlsx_path)
+    """Конвертация. Возвращает (кол-во кодов, предупреждения).
+
+    Предупреждения — например, список строк, пропущенных без КИЗ
+    (акт, в котором приняты не все товары). Фатальные проблемы → ValueError.
+    """
+    positions, declared, counted, skipped = read_kiz(xlsx_path)
     kiz = [k for _, ks, _ in positions for k in ks]
-    problems = validate(kiz, declared, counted)
+    skipped_qty = sum(q for _, q in skipped)
+    problems = validate(kiz, declared, counted, skipped_qty)
     if problems:
         raise ValueError("\n".join(problems))
 
@@ -377,7 +405,14 @@ def convert(xlsx_path: Path, out_path: Path) -> tuple[int, list[str]]:
         lines.append(",".join(parts))
     data = "\r\n".join(lines) + "\r\n"
     out_path.write_bytes(b"\xef\xbb\xbf" + data.encode("utf-8"))
-    return len(kiz), []
+
+    warnings = []
+    if skipped:
+        detail = "; ".join(f"{n} — {q} шт" for n, q in skipped)
+        warnings.append(
+            f"Пропущено строк без КИЗ (товар не принят/не опознан): "
+            f"{len(skipped)}, {skipped_qty} шт.\n{detail}")
+    return len(kiz), warnings
 
 
 def collect_xlsx(paths: list[Path]) -> list[Path]:
@@ -406,14 +441,14 @@ def collect_xlsx(paths: list[Path]) -> list[Path]:
 def convert_many(jobs: list[tuple[Path, Path]]) -> dict:
     """Массовая конвертация. jobs = [(вход, выход), ...].
 
-    Возвращает {ok: [(вход, выход, n)], failed: [(вход, ошибка)]}.
+    Возвращает {ok: [(вход, выход, n, предупреждения)], failed: [(вход, ошибка)]}.
     Один битый файл не останавливает остальные.
     """
     ok, failed = [], []
     for src, out in jobs:
         try:
-            n, _ = convert(src, out)
-            ok.append((src, out, n))
+            n, warns = convert(src, out)
+            ok.append((src, out, n, warns))
         except Exception as e:
             failed.append((src, str(e) or type(e).__name__))
     return {"ok": ok, "failed": failed}
@@ -687,7 +722,7 @@ def build_gui() -> None:
         if len(jobs) == 1:
             src, out = jobs[0]
             try:
-                n, _ = convert(src, out)
+                n, warns = convert(src, out)
             except Exception as e:
                 fail_msg(e, src)
                 return
@@ -696,14 +731,17 @@ def build_gui() -> None:
                 f"Вход:  {src}\n"
                 f"Выход: {out} ({out.stat().st_size} байт)\n\n"
                 f"КИЗ перенесено: {n}\n"
-                f"Кодировка: UTF-8 с BOM, разделитель: запятая\n"
+                + ("".join(f"\n⚠ {w}\n" for w in warns) if warns else "")
+                + f"\nКодировка: UTF-8 с BOM, разделитель: запятая\n"
                 f"Формат: <№>,<артикул продавца>,,<кол-во>,796,,КИЗ,<коды…>\n"
                 f"(одна строка на артикул)\n\n"
                 f"Загрузка: ЛК ЧЗ → ЭДО Лайт → Создать УПД →\n"
                 f"Товары → Загрузить из csv",
-                "#0a6b2d",
+                "#8a6d00" if warns else "#0a6b2d",
             )
-            result_lbl.configure(text=f"Создано: {out}", foreground="#0a6b2d")
+            result_lbl.configure(
+                text=f"Создано: {out}" + (" (есть пропуски)" if warns else ""),
+                foreground="#8a6d00" if warns else "#0a6b2d")
             return
 
         # --- массовая конвертация ---
@@ -711,19 +749,26 @@ def build_gui() -> None:
         root.update_idletasks()
         res = convert_many(jobs)
         lines = []
-        for src, out, n in res["ok"]:
+        any_warn = False
+        for src, out, n, warns in res["ok"]:
             lines.append(f"✔ {src.name} → {out.name}  ({n} КИЗ)")
+            for w in warns:
+                any_warn = True
+                first = w.split("\n")[0]
+                lines.append(f"   ⚠ {first}")
         for src, err in res["failed"]:
             log_error(ValueError(err))  # traceback уже потерян — пишем текст
             lines.append(f"✖ {src.name}: {err}")
+        color = "#8a6d00" if (res["failed"] or any_warn) else "#0a6b2d"
         log_set("\n".join(lines) +
                 f"\n\nИтого: {len(res['ok'])} из {len(jobs)} успешно."
                 + (f"\nОшибки — в error.log ({log_dir()})."
                    if res["failed"] else ""),
-                "#0a6b2d" if not res["failed"] else "#8a6d00")
+                color)
         result_lbl.configure(
-            text=f"Готово: {len(res['ok'])} из {len(jobs)}",
-            foreground="#0a6b2d" if not res["failed"] else "#8a6d00")
+            text=f"Готово: {len(res['ok'])} из {len(jobs)}"
+                 + (" (есть пропуски)" if any_warn else ""),
+            foreground=color)
         if res["failed"]:
             messagebox.showwarning(
                 APP_NAME,
@@ -804,8 +849,11 @@ def main() -> None:
             else:
                 jobs = [(src, Path(default_out(src)))]
             res = convert_many(jobs)
-            for s, o, n in res["ok"]:
+            for s, o, n, warns in res["ok"]:
                 print(f"OK: {n} КИЗ -> {o}")
+                for w in warns:
+                    print(f"WARNING: {s.name}: {w.splitlines()[0]}",
+                          file=sys.stderr)
             for s, err in res["failed"]:
                 log_error(ValueError(err))
                 print(f"FAIL: {s}: {err}", file=sys.stderr)
