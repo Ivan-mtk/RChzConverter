@@ -254,7 +254,8 @@ def check_update(current: str = VERSION) -> dict | None:
         # User-Agent строго латиницей: urllib не кодирует не-ASCII заголовки
         req = Request(UPDATE_URL, headers={"User-Agent": f"ChzCsvConverter/{current}"})
         with urlopen(req, timeout=5) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+            # utf-8-sig: GitHub может отдать JSON с BOM — json.loads его не ест
+            data = json.loads(resp.read().decode("utf-8-sig"))
         new = str(data.get("version", "")).strip()
         if not new or new == current:
             return None
