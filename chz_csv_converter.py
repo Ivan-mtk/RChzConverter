@@ -3,7 +3,8 @@
 в CSV для загрузки КИ в УПД (Честный Знак, ЭДО Лайт).
 
 Формат (docs.crpt.ru, шаблон «Загрузка КИ в УПД из CSV»):
-  1: № товарной позиции | 2: наименование | 3: цена | 4: количество
+  одна строка CSV на каждый артикул продавца из акта (колонка E):
+  1: № позиции | 2: наименование (артикул продавца) | 3: цена | 4: количество
   5: ОКЕИ (796 = штуки) | 6: НДС | 7: тип КИ («КИЗ») | 8+: КИЗ (каждый в поле)
 Коды со спецсимволами " , ' < > & — в двойных кавычках, внутренние " удваиваются.
 Кодировка UTF-8 с BOM, разделитель запятая, CRLF.
@@ -274,8 +275,13 @@ class NotActError(ValueError):
     """Файл не похож на акт приемки WB."""
 
 
-def read_kiz(xlsx_path: Path) -> tuple[list[str], int, int]:
-    """Возвращает (КИЗ, заявленное «Итого»/сумма, число товарных строк)."""
+def read_kiz(xlsx_path: Path) -> tuple[list[list], int, int]:
+    """Возвращает (позиции, заявленное «Итого»/сумма, сумма по строкам).
+
+    Позиция = [наименование (артикул продавца), список КИЗ, количество].
+    Одна позиция на каждый уникальный артикул продавца (колонка E акта),
+    порядок — по первому появлению в акте.
+    """
     # read_only не используется: часть актов WB отдаёт битую dimension-информацию
     try:
         wb = openpyxl.load_workbook(str(xlsx_path), data_only=True)
@@ -308,17 +314,31 @@ def read_kiz(xlsx_path: Path) -> tuple[list[str], int, int]:
             total = int(r[8])
             break
 
-    kiz, qty = [], 0
+    positions: list[list] = []   # [наименование, [КИЗ], кол-во]
+    index: dict[str, int] = {}
+    counted = 0
     for r in rows:
         if r and isinstance(r[0], (int, float)) and r[6]:
-            kiz.append(str(r[6]).strip())
-            qty += int(r[8]) if isinstance(r[8], (int, float)) else 1
+            # наименование — из «артикул продавца» (колонка E),
+            # при пустом значении — из «Товар (наименование)» (колонка B)
+            name = str(r[4]).strip() if r[4] is not None else ""
+            if not name:
+                name = str(r[1]).strip() if r[1] is not None else ""
+            name = " ".join(name.split())  # переносы строк/двойные пробелы → один пробел
+            qty = int(r[8]) if isinstance(r[8], (int, float)) else 1
+            counted += qty
+            if name not in index:
+                index[name] = len(positions)
+                positions.append([name, [], 0])
+            pos = positions[index[name]]
+            pos[1].append(str(r[6]).strip())
+            pos[2] += qty
 
-    return kiz, (total if total is not None else qty), qty
+    return positions, (total if total is not None else counted), counted
 
 
 def esc(code: str) -> str:
-    """Экранирование КИЗ по правилу ЧЗ."""
+    """Экранирование значения CSV (КИЗ, наименования) по правилу ЧЗ."""
     if any(c in SPECIALS for c in code):
         return '"' + code.replace('"', '""') + '"'
     return code
@@ -343,14 +363,19 @@ def validate(kiz: list[str], declared: int, counted: int) -> list[str]:
 
 def convert(xlsx_path: Path, out_path: Path) -> tuple[int, list[str]]:
     """Конвертация. Возвращает (кол-во кодов, список проблем)."""
-    kiz, declared, counted = read_kiz(xlsx_path)
+    positions, declared, counted = read_kiz(xlsx_path)
+    kiz = [k for _, ks, _ in positions for k in ks]
     problems = validate(kiz, declared, counted)
     if problems:
         raise ValueError("\n".join(problems))
 
-    qty = str(declared)
-    parts = ["1", "", "", qty, OKEI, "", KIZ_TYPE] + [esc(c) for c in kiz]
-    data = ",".join(parts) + "\r\n"
+    # одна строка CSV на артикул: №, наименование, цена, кол-во, ОКЕИ, НДС, тип, КИЗ…
+    lines = []
+    for i, (name, ks, qty) in enumerate(positions, 1):
+        parts = [str(i), esc(name), "", str(qty), OKEI, "", KIZ_TYPE] \
+            + [esc(c) for c in ks]
+        lines.append(",".join(parts))
+    data = "\r\n".join(lines) + "\r\n"
     out_path.write_bytes(b"\xef\xbb\xbf" + data.encode("utf-8"))
     return len(kiz), []
 
@@ -426,8 +451,9 @@ def open_about(parent) -> None:
         f"  5. После загрузки впишите в УПД цены и НДС\n"
         f"     (файл их не содержит и может затереть ранее введённые).\n\n"
         f"ФОРМАТ ФАЙЛА\n"
-        f"  UTF-8 с BOM, разделитель — запятая:\n"
-        f"  1,,,<кол-во>,796,,КИЗ,<КИЗ_1>,<КИЗ_2>,…\n"
+        f"  UTF-8 с BOM, разделитель — запятая. Одна строка = одна\n"
+        f"  позиция (отдельная строка на каждый артикул продавца):\n"
+        f"  <№>,<артикул продавца>,,<кол-во>,796,,КИЗ,<КИЗ_1>,…\n"
         f"  Лимит ЧЗ: не более 10 000 кодов и 10 МБ на файл.\n\n"
         f"{LICENSE}\n\n"
         f"ОТКАЗ ОТ ОТВЕТСТВЕННОСТИ\n"
@@ -671,7 +697,8 @@ def build_gui() -> None:
                 f"Выход: {out} ({out.stat().st_size} байт)\n\n"
                 f"КИЗ перенесено: {n}\n"
                 f"Кодировка: UTF-8 с BOM, разделитель: запятая\n"
-                f"Формат: 1,,,{n},796,,КИЗ,<коды…>\n\n"
+                f"Формат: <№>,<артикул продавца>,,<кол-во>,796,,КИЗ,<коды…>\n"
+                f"(одна строка на артикул)\n\n"
                 f"Загрузка: ЛК ЧЗ → ЭДО Лайт → Создать УПД →\n"
                 f"Товары → Загрузить из csv",
                 "#0a6b2d",
